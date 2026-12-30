@@ -9,7 +9,8 @@
 //! - Hashing: `keccak256`.
 //! - Address utilities: `is_address`, `to_checksum`, the `address`
 //!   constructor, and the script-facing `Address` type (`==`/`!=` between
-//!   addresses; direct string comparisons raise an error, EIP-55 `to_string`).
+//!   addresses; direct string comparisons raise an error, EIP-55
+//!   `to_string`/`to_debug`).
 //!
 //! Also exposes [`u256_to_bigint_dynamic`] and [`i256_to_bigint_dynamic`] for
 //! host-side conversion of `alloy-primitives` types into Rhai `Dynamic` values.
@@ -294,9 +295,17 @@ mod evm_functions {
         super::parse_address(&value)
     }
 
-    /// EIP-55 checksum form of the address (overrides the lowercase `Display`).
+    /// EIP-55 checksum form; Rhai's default `to_string` for a custom type would
+    /// render the type name.
     #[rhai_fn(name = "to_string", pure)]
     pub fn address_to_string(value: &mut Address) -> String {
+        value.to_checksum(None)
+    }
+
+    /// Rhai renders array/map elements and `print`/`debug` via `to_debug`,
+    /// which otherwise falls through to the type name.
+    #[rhai_fn(name = "to_debug", pure)]
+    pub fn address_to_debug(value: &mut Address) -> String {
         value.to_checksum(None)
     }
 
@@ -535,6 +544,20 @@ mod tests {
         assert_eq!(
             engine
                 .eval_with_scope::<String>(&mut scope, "address.to_string()")
+                .unwrap(),
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+        );
+
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "[address].to_string()")
+                .unwrap(),
+            "[0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045]"
+        );
+
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "address.to_debug()")
                 .unwrap(),
             "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
         );
