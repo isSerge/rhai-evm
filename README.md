@@ -20,6 +20,7 @@ Working with EVM-based applications requires handling high-precision integers (e
 - **Denomination Constructors**: `ether`, `gwei`, `wei`, `usdc`, `usdt`, `wbtc`, and generic `decimals`.
 - **Hashing**: `keccak256(string)` returns a `0x`-prefixed hex string of the Keccak-256 digest.
 - **Address Utilities**: `is_address` validates an address string; `to_checksum` returns its EIP-55 checksum form.
+- **Address Type**: `address("0x…")` constructor parses case-insensitively (malformed input raises an error); `==`/`!=` compare `Address` values, and direct Address/string comparisons raise an error. Supports array `in`/`contains` and EIP-55 `to_string()`.
 - **Alloy Interop**: Convert `U256` and `I256` directly to Rhai `Dynamic` values.
 
 ## Installation
@@ -38,7 +39,7 @@ Add the following to your `Cargo.toml`:
 [dependencies]
 rhai = "1.22.2"
 rhai-bigint = "0.1.0"
-rhai-evm = "0.1.0"
+rhai-evm = "0.1.3"
 ```
 
 ### Feature Flags
@@ -100,6 +101,19 @@ is_address("not-an-address")                              // false
 let addr = to_checksum("0xd8da6bf26964af9d7eed9e03e53415d37aa96045");
 // "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
 ```
+
+#### Address Type
+
+```js
+let addr = address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")  // case-insensitive
+addr == address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045")     // true
+addr != address("0x1111111111111111111111111111111111111111")     // true
+addr in [address("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")]   // true
+addr == "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"              // runtime error: use address(...)
+addr.to_string()                                                  // EIP-55 checksum form
+```
+
+`address()` accepts `0x`/`0X`/no prefix and does not verify EIP-55 casing. `in`/`contains` over arrays of other element types (e.g. `[0]`) return `false`; a direct `address == 0` also returns `false` (only Address/string comparisons raise an error). `switch` does not match `Address` values — use `if addr == address(…)`.
 
 #### Alloy Interop (Host Side)
 ```rust

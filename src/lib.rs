@@ -7,7 +7,10 @@
 //! - Denomination constructors: `ether`, `gwei`, `wei`, `usdc`, `usdt`,
 //!   `wbtc`, and the generic `decimals`.
 //! - Hashing: `keccak256`.
-//! - Address utilities: `is_address`, `to_checksum`.
+//! - Address utilities: `is_address`, `to_checksum`, the `address`
+//!   constructor, and the script-facing `Address` type (`==`/`!=` between
+//!   addresses; direct string comparisons raise an error, EIP-55
+//!   `to_string`/`to_debug`).
 //!
 //! Also exposes [`u256_to_bigint_dynamic`] and [`i256_to_bigint_dynamic`] for
 //! host-side conversion of `alloy-primitives` types into Rhai `Dynamic` values.
@@ -15,7 +18,7 @@
 //! > **Note:** `EvmPackage` does not bundle `rhai-bigint`. Register
 //! > `BigIntPackage` alongside `EvmPackage` in your engine.
 
-use alloy_primitives::{I256, Sign as AlloySign, U256};
+use alloy_primitives::{Address, I256, Sign as AlloySign, U256};
 use num_bigint::{BigInt, Sign as BigIntSign};
 use rhai::{Dynamic, def_package, plugin::*};
 use rust_decimal::prelude::*;
@@ -39,6 +42,17 @@ pub fn i256_to_bigint_dynamic(value: I256) -> Dynamic {
     };
     let bytes = abs_value.to_be_bytes_vec();
     Dynamic::from(BigInt::from_bytes_be(rhai_sign, &bytes))
+}
+
+fn parse_address(value: &str) -> Result<Address, Box<rhai::EvalAltResult>> {
+    value
+        .parse::<Address>()
+        .map_err(|err| format!("Invalid EVM address '{value}': {err}").into())
+}
+
+fn address_str_cmp_err(lhs: &'static str, rhs: &'static str) -> Box<rhai::EvalAltResult> {
+    format!("Cannot compare {lhs} with {rhs}; construct the Address first: address(\"0x...\")")
+        .into()
 }
 
 fn decimals(value: Dynamic, decimals: i64) -> Result<BigInt, Box<rhai::EvalAltResult>> {
@@ -122,8 +136,9 @@ fn dynamic_to_decimal(value: Dynamic) -> Result<Decimal, Box<rhai::EvalAltResult
 /// helpers above so tests can call them directly via `use super::*`.
 #[export_module]
 mod evm_functions {
+    use alloy_primitives::Address;
     use num_bigint::BigInt;
-    use rhai::{Dynamic, EvalAltResult};
+    use rhai::{Dynamic, EvalAltResult, ImmutableString};
 
     /// Scales a value by a given number of decimal places, returning a `BigInt`.
     ///
@@ -262,10 +277,80 @@ mod evm_functions {
     /// ```
     #[rhai_fn(name = "to_checksum", return_raw)]
     pub fn to_checksum(value: String) -> Result<String, Box<rhai::EvalAltResult>> {
-        value
-            .parse::<alloy_primitives::Address>()
-            .map(|a| a.to_checksum(None))
-            .map_err(|err| format!("Invalid EVM address '{value}': {err}").into())
+        super::parse_address(&value).map(|a| a.to_checksum(None))
+    }
+
+    /// Parses an EVM address string into an `Address` (case-insensitive).
+    ///
+    /// Returns an error if the input is not a valid EVM address.
+    ///
+    /// # Example
+    ///
+    /// ```rhai
+    /// let addr = address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045");
+    /// addr == address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045") // true
+    /// ```
+    #[rhai_fn(name = "address", return_raw)]
+    pub fn address(value: String) -> Result<Address, Box<rhai::EvalAltResult>> {
+        super::parse_address(&value)
+    }
+
+    /// EIP-55 checksum form; Rhai's default `to_string` for a custom type would
+    /// render the type name.
+    #[rhai_fn(name = "to_string", pure)]
+    pub fn address_to_string(value: &mut Address) -> String {
+        value.to_checksum(None)
+    }
+
+    /// Rhai renders array/map elements and `print`/`debug` via `to_debug`,
+    /// which otherwise falls through to the type name.
+    #[rhai_fn(name = "to_debug", pure)]
+    pub fn address_to_debug(value: &mut Address) -> String {
+        value.to_checksum(None)
+    }
+
+    #[rhai_fn(name = "==", pure)]
+    pub fn address_eq_address(value: &mut Address, other: Address) -> bool {
+        *value == other
+    }
+
+    #[rhai_fn(name = "!=", pure)]
+    pub fn address_ne_address(value: &mut Address, other: Address) -> bool {
+        *value != other
+    }
+
+    /// Direct Address/string comparisons are rejected in either operand order:
+    /// they never parse the string and never return `false`.
+    #[rhai_fn(name = "==", pure, return_raw)]
+    pub fn address_eq_str(
+        _value: &mut Address,
+        _other: ImmutableString,
+    ) -> Result<bool, Box<rhai::EvalAltResult>> {
+        Err(super::address_str_cmp_err("Address", "string"))
+    }
+
+    #[rhai_fn(name = "!=", pure, return_raw)]
+    pub fn address_ne_str(
+        _value: &mut Address,
+        _other: ImmutableString,
+    ) -> Result<bool, Box<rhai::EvalAltResult>> {
+        Err(super::address_str_cmp_err("Address", "string"))
+    }
+
+    #[rhai_fn(name = "==", pure, return_raw)]
+    pub fn str_eq_address(
+        _value: &mut ImmutableString,
+        _other: Address,
+    ) -> Result<bool, Box<rhai::EvalAltResult>> {
+        Err(super::address_str_cmp_err("string", "Address"))
+    }
+
+    #[rhai_fn(name = "!=", pure, return_raw)]
+    pub fn str_ne_address(
+        _value: &mut ImmutableString,
+        _other: Address,
+    ) -> Result<bool, Box<rhai::EvalAltResult>> {
+        Err(super::address_str_cmp_err("string", "Address"))
     }
 }
 
@@ -273,21 +358,39 @@ def_package! {
     /// Rhai package bundling all EVM scripting utilities.
     ///
     /// Exports denomination constructors (`ether`, `gwei`, `wei`, `usdc`,
-    /// `usdt`, `wbtc`, `decimals`), the `keccak256` hash function, and address
-    /// helpers (`is_address`, `to_checksum`).
+    /// `usdt`, `wbtc`, `decimals`), the `keccak256` hash function, address
+    /// helpers (`address`, `is_address`, `to_checksum`), and the script-facing
+    /// `Address` type with same-type `==`/`!=` comparisons.
     ///
     /// Register this alongside [`rhai_bigint::BigIntPackage`] for a complete
     /// EVM scripting environment.
     pub EvmPackage(lib) {
+        lib.set_custom_type::<Address>("Address");
         combine_with_exported_module!(lib, "evm", evm_functions);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rhai::{Engine, Scope, packages::Package};
+
     use alloy_primitives::U256;
 
     use super::*;
+
+    fn address_engine() -> (Engine, Scope<'static>) {
+        let mut engine = Engine::new();
+        EvmPackage::new().register_into_engine(&mut engine);
+
+        let address = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+            .parse::<Address>()
+            .unwrap();
+        let mut scope = Scope::new();
+        scope.push("address", address);
+        scope.push("same", address);
+        scope.push("other", Address::repeat_byte(0x11));
+        (engine, scope)
+    }
 
     #[test]
     fn test_keccak256() {
@@ -326,8 +429,161 @@ mod tests {
                 .unwrap();
         assert_eq!(checksummed, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045");
 
-        let err = evm_functions::to_checksum("not-an-address".to_string());
-        assert!(err.is_err());
+        let err = evm_functions::to_checksum("not-an-address".to_string()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Invalid EVM address 'not-an-address':"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn test_address_comparisons() {
+        let (engine, mut scope) = address_engine();
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "type_of(address)")
+                .unwrap(),
+            "Address"
+        );
+        let cases = [
+            ("address == same", true),
+            ("address != same", false),
+            ("address == other", false),
+            ("address != other", true),
+            (
+                r#"address == address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")"#,
+                true,
+            ),
+            (
+                r#"address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045") == address"#,
+                true,
+            ),
+            (
+                r#"address == address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045")"#,
+                true,
+            ),
+            (
+                r#"address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045") == address"#,
+                true,
+            ),
+            (
+                r#"address != address("0x1111111111111111111111111111111111111111")"#,
+                true,
+            ),
+            (
+                r#"address("0x1111111111111111111111111111111111111111") != address"#,
+                true,
+            ),
+        ];
+
+        for (script, expected) in cases {
+            assert_eq!(
+                engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
+                expected,
+                "{script}"
+            );
+        }
+
+        let error = engine
+            .eval_with_scope::<bool>(&mut scope, r#"address("not-an-address") == address"#)
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Invalid EVM address"),
+            "{error:#}"
+        );
+
+        for (script, expected_error) in [
+            (
+                r#"address == "0xd8da6bf26964af9d7eed9e03e53415d37aa96045""#,
+                "Cannot compare Address with string",
+            ),
+            (
+                r#"address != "0xd8da6bf26964af9d7eed9e03e53415d37aa96045""#,
+                "Cannot compare Address with string",
+            ),
+            (
+                r#""0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045" == address"#,
+                "Cannot compare string with Address",
+            ),
+            (
+                r#""0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045" != address"#,
+                "Cannot compare string with Address",
+            ),
+        ] {
+            let error = engine
+                .eval_with_scope::<bool>(&mut scope, script)
+                .unwrap_err();
+            let rendered = format!("{error:#}");
+            assert!(rendered.contains(expected_error), "{script}: {rendered}");
+            assert!(
+                rendered.contains(r#"address("0x...")"#),
+                "{script}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_address_membership_and_rendering() {
+        let (engine, mut scope) = address_engine();
+
+        for script in [
+            r#"address in [address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")]"#,
+            r#"address in [address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045")]"#,
+            r#"[address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")].contains(address)"#,
+        ] {
+            assert!(
+                engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
+                "{script}"
+            );
+        }
+
+        // Other element types: `==` on unrelated types is `false`, not an error
+        // (same as a direct `address == 0`).
+        for script in [
+            r#"address in [other]"#,
+            r#"[other].contains(address)"#,
+            r#"address in [0]"#,
+        ] {
+            assert!(
+                !engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
+                "{script}"
+            );
+        }
+
+        for script in [
+            r#"address in ["0xd8da6bf26964af9d7eed9e03e53415d37aa96045"]"#,
+            r#"["0xd8da6bf26964af9d7eed9e03e53415d37aa96045"].contains(address)"#,
+        ] {
+            let error = engine
+                .eval_with_scope::<bool>(&mut scope, script)
+                .unwrap_err();
+            assert!(
+                // `in`/`contains` dispatch (array element, searched value).
+                format!("{error:#}").contains("Cannot compare string with Address"),
+                "{script}: {error:#}"
+            );
+        }
+
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "address.to_string()")
+                .unwrap(),
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+        );
+
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "[address].to_string()")
+                .unwrap(),
+            "[0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045]"
+        );
+
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "address.to_debug()")
+                .unwrap(),
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+        );
     }
 
     #[test]
