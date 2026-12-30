@@ -429,13 +429,22 @@ mod tests {
                 .unwrap();
         assert_eq!(checksummed, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045");
 
-        let err = evm_functions::to_checksum("not-an-address".to_string());
-        assert!(err.is_err());
+        let err = evm_functions::to_checksum("not-an-address".to_string()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Invalid EVM address 'not-an-address':"),
+            "{err:#}"
+        );
     }
 
     #[test]
     fn test_address_comparisons() {
         let (engine, mut scope) = address_engine();
+        assert_eq!(
+            engine
+                .eval_with_scope::<String>(&mut scope, "type_of(address)")
+                .unwrap(),
+            "Address"
+        );
         let cases = [
             ("address == same", true),
             ("address != same", false),
@@ -520,9 +529,17 @@ mod tests {
         for script in [
             r#"address in [address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")]"#,
             r#"address in [address("0xD8DA6BF26964AF9D7EED9E03E53415D37AA96045")]"#,
+            r#"[address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045")].contains(address)"#,
         ] {
             assert!(
                 engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
+                "{script}"
+            );
+        }
+
+        for script in [r#"address in [other]"#, r#"[other].contains(address)"#] {
+            assert!(
+                !engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
                 "{script}"
             );
         }
