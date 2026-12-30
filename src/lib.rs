@@ -537,7 +537,13 @@ mod tests {
             );
         }
 
-        for script in [r#"address in [other]"#, r#"[other].contains(address)"#] {
+        // Other element types: `==` on unrelated types is `false`, not an error
+        // (same as a direct `address == 0`).
+        for script in [
+            r#"address in [other]"#,
+            r#"[other].contains(address)"#,
+            r#"address in [0]"#,
+        ] {
             assert!(
                 !engine.eval_with_scope::<bool>(&mut scope, script).unwrap(),
                 "{script}"

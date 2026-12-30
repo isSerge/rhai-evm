@@ -113,6 +113,8 @@ addr == "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"              // runtime err
 addr.to_string()                                                  // EIP-55 checksum form
 ```
 
+`address()` accepts `0x`/`0X`/no prefix and does not verify EIP-55 casing. `in`/`contains` over arrays of other element types (e.g. `[0]`) return `false`; a direct `address == 0` also returns `false` (only Address/string comparisons raise an error). `switch` does not match `Address` values — use `if addr == address(…)`.
+
 #### Alloy Interop (Host Side)
 ```rust
 use alloy_primitives::U256;
